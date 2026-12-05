@@ -659,10 +659,29 @@ enum ScannedLine {
     },
 }
 
+/// Tracks whether the event stream is at a "semantic boundary": no assistant message is
+/// mid-stream and no tool is awaiting its result, in any scope. The active-run projection
+/// may only end at such a boundary, because the frontend catch-up replays everything after
+/// it as live events.
+///
+/// Open work must not pin the boundary forever. The CLI occasionally emits a `tool_start`
+/// whose block never materializes (a second `Write` streamed in the same message while the
+/// first was executed early, then dropped on a stream retry — it is absent from the CLI's own
+/// transcript), so no `tool_end` ever follows. Seen in the wild: one such orphan kept the
+/// boundary at seq 2420 of a 12k-event turn, and every open of that chat replayed 9.5 MB of
+/// events through the frontend, freezing the UI. Two signals prove the CLI has moved on and
+/// let the tracker drop stale work in a scope:
+///   * `system_status: requesting` — a new model request only starts once every tool result
+///     of the previous message has been collected;
+///   * a new assistant message streaming (or a new tool starting) after the message that
+///     contained the tool has completed.
 #[derive(Default)]
 struct SemanticBoundaryTracker {
     streaming_scopes: HashSet<String>,
-    open_tools: HashSet<(String, String)>,
+    /// `(scope, tool_use_id)` → how many messages the scope had completed when it started.
+    open_tools: HashMap<(String, String), u64>,
+    /// Per scope: number of `message_complete` events seen (a message generation counter).
+    completed_messages: HashMap<String, u64>,
 }
 
 fn normalized_parent_tool_use_id(event: &Value) -> Option<&str> {
@@ -685,8 +704,7 @@ impl SemanticBoundaryTracker {
             .unwrap_or("__main")
             .to_string();
         if kind == "user_message" && scope == "__main" {
-            self.streaming_scopes.clear();
-            self.open_tools.clear();
+            self.reset();
             return;
         }
         if kind == "run_state"
@@ -695,16 +713,17 @@ impl SemanticBoundaryTracker {
                 Some("spawning" | "running" | "idle" | "completed" | "failed" | "stopped")
             )
         {
-            self.streaming_scopes.clear();
-            self.open_tools.clear();
+            self.reset();
             return;
         }
         match kind {
             "message_delta" | "thinking_delta" => {
+                self.abandon_stale_tools(&scope);
                 self.streaming_scopes.insert(scope);
             }
             "message_complete" => {
                 self.streaming_scopes.remove(&scope);
+                *self.completed_messages.entry(scope).or_default() += 1;
             }
             "tool_start" => {
                 if let Some(tool_use_id) = event
@@ -712,7 +731,10 @@ impl SemanticBoundaryTracker {
                     .and_then(Value::as_str)
                     .filter(|value| !value.is_empty())
                 {
-                    self.open_tools.insert((scope, tool_use_id.to_string()));
+                    self.abandon_stale_tools(&scope);
+                    let generation = self.generation(&scope);
+                    self.open_tools
+                        .insert((scope, tool_use_id.to_string()), generation);
                 }
             }
             "tool_end" => {
@@ -722,15 +744,47 @@ impl SemanticBoundaryTracker {
                     .filter(|value| !value.is_empty())
                 {
                     let exact = (scope, tool_use_id.to_string());
-                    if !self.open_tools.remove(&exact) {
+                    if self.open_tools.remove(&exact).is_none() {
                         // Some upstream tool_end events omit parent_tool_use_id. Tool IDs are
                         // globally unique within a run, so match the frontend's recursive fallback.
-                        self.open_tools.retain(|(_, id)| id != tool_use_id);
+                        self.open_tools.retain(|(_, id), _| id != tool_use_id);
                     }
+                }
+            }
+            "system_status" => {
+                // The CLI only requests the model again once every pending tool result in
+                // this scope is in; anything still "open" here is an orphan.
+                let status = event
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .or_else(|| event.pointer("/data/status").and_then(Value::as_str));
+                if status == Some("requesting") {
+                    self.streaming_scopes.remove(&scope);
+                    self.open_tools
+                        .retain(|(tool_scope, _), _| *tool_scope != scope);
                 }
             }
             _ => {}
         }
+    }
+
+    fn reset(&mut self) {
+        self.streaming_scopes.clear();
+        self.open_tools.clear();
+        self.completed_messages.clear();
+    }
+
+    fn generation(&self, scope: &str) -> u64 {
+        self.completed_messages.get(scope).copied().unwrap_or(0)
+    }
+
+    /// Drop tools in `scope` that started in a message which has since completed: the
+    /// scope is producing new assistant content, which the CLI only does after collecting
+    /// every tool result of the previous message.
+    fn abandon_stale_tools(&mut self, scope: &str) {
+        let generation = self.generation(scope);
+        self.open_tools
+            .retain(|(tool_scope, _), started_in| tool_scope != scope || *started_in >= generation);
     }
 
     fn is_closed(&self) -> bool {
@@ -3323,12 +3377,25 @@ fn build_generation(run_id: &str) -> Result<String, String> {
         .seek(SeekFrom::Start(0))
         .map_err(|e| e.to_string())?;
     if projection_size < source_meta.len() {
-        log::debug!(
-            "[history] active tail deferred to catch-up: run_id={}, source_size={}, projection_size={}",
-            run_id,
-            source_meta.len(),
-            projection_size
-        );
+        let deferred = source_meta.len() - projection_size;
+        if deferred > CATCHUP_REBUILD_BYTES {
+            // The frontend replays this tail event by event; a tail this large means the
+            // boundary tracker is stuck on open work (see SemanticBoundaryTracker).
+            log::warn!(
+                "[history] large active tail deferred to catch-up: run_id={}, source_size={}, projection_size={}, deferred={}",
+                run_id,
+                source_meta.len(),
+                projection_size,
+                deferred
+            );
+        } else {
+            log::debug!(
+                "[history] active tail deferred to catch-up: run_id={}, source_size={}, projection_size={}",
+                run_id,
+                source_meta.len(),
+                projection_size
+            );
+        }
     }
     let mut reader = BufReader::new(source_file.take(projection_size));
     let mut line_no = 0usize;
@@ -3804,6 +3871,106 @@ mod tests {
         assert_eq!(
             safe_projection_size(&file, body.len() as u64, temp.path()).unwrap(),
             body.len() as u64
+        );
+    }
+
+    /// Real sequence from a 12k-event turn: the CLI streamed two `Write` blocks in one
+    /// message, executed the first early, and dropped the second — `tool_start` for it never
+    /// got a `tool_end`. The boundary must still advance once the CLI requests the model again.
+    #[test]
+    fn semantic_boundary_abandons_orphan_tool_once_cli_requests_again() {
+        let temp = TempDir::new().unwrap();
+        let source = temp.path().join("events.jsonl");
+        let events = [
+            json!({"_bus":true,"seq":1,"event":{"type":"message_complete","message_id":"m1"}}),
+            json!({"_bus":true,"seq":2,"event":{"type":"tool_start","tool_use_id":"write-1","tool_name":"Write"}}),
+            json!({"_bus":true,"seq":3,"event":{"type":"tool_start","tool_use_id":"write-orphan","tool_name":"Write"}}),
+            json!({"_bus":true,"seq":4,"event":{"type":"tool_end","tool_use_id":"write-1","status":"success"}}),
+            json!({"_bus":true,"seq":5,"event":{"type":"message_complete","message_id":"m2"}}),
+            json!({"_bus":true,"seq":6,"event":{"type":"system_status","status":"requesting","data":{"status":"requesting"}}}),
+            json!({"_bus":true,"seq":7,"event":{"type":"tool_start","tool_use_id":"ps-1","tool_name":"PowerShell"}}),
+            json!({"_bus":true,"seq":8,"event":{"type":"tool_end","tool_use_id":"ps-1","status":"success"}}),
+        ];
+        let mut body = Vec::new();
+        let mut sizes = Vec::new();
+        for event in events {
+            serde_json::to_writer(&mut body, &event).unwrap();
+            body.push(b'\n');
+            sizes.push(body.len() as u64);
+        }
+        fs::write(&source, &body).unwrap();
+        let file = File::open(&source).unwrap();
+
+        // Without the orphan rule the boundary would be stuck after seq 1 (sizes[0]).
+        assert_eq!(
+            safe_projection_size(&file, body.len() as u64, temp.path()).unwrap(),
+            body.len() as u64
+        );
+        // The boundary first reopens at the `requesting` status itself, not before.
+        let file = File::open(&source).unwrap();
+        assert_eq!(
+            safe_projection_size(&file, sizes[5], temp.path()).unwrap(),
+            sizes[5]
+        );
+        let file = File::open(&source).unwrap();
+        assert_eq!(
+            safe_projection_size(&file, sizes[4], temp.path()).unwrap(),
+            sizes[0]
+        );
+    }
+
+    /// Older CLIs without status events: a new assistant message streaming after the
+    /// orphan's message completed is proof enough that the tool will never end.
+    #[test]
+    fn semantic_boundary_abandons_orphan_tool_when_next_message_streams() {
+        let temp = TempDir::new().unwrap();
+        let source = temp.path().join("events.jsonl");
+        let events = [
+            json!({"_bus":true,"seq":1,"event":{"type":"tool_start","tool_use_id":"orphan","tool_name":"Write"}}),
+            json!({"_bus":true,"seq":2,"event":{"type":"message_complete","message_id":"m1"}}),
+            // Still legitimately open here: the tool may be executing after its message ended.
+            json!({"_bus":true,"seq":3,"event":{"type":"message_delta","text":"next"}}),
+            json!({"_bus":true,"seq":4,"event":{"type":"message_complete","message_id":"m2"}}),
+            // Sub-agent scopes are independent: its orphan does not clear on main progress.
+            json!({"_bus":true,"seq":5,"event":{"type":"tool_start","parent_tool_use_id":"agent","tool_use_id":"child","tool_name":"Bash"}}),
+            json!({"_bus":true,"seq":6,"event":{"type":"message_complete","parent_tool_use_id":"agent","message_id":"s1"}}),
+            json!({"_bus":true,"seq":7,"event":{"type":"message_delta","text":"main again"}}),
+            json!({"_bus":true,"seq":8,"event":{"type":"message_complete","message_id":"m3"}}),
+            json!({"_bus":true,"seq":9,"event":{"type":"message_delta","parent_tool_use_id":"agent","text":"sub again"}}),
+            json!({"_bus":true,"seq":10,"event":{"type":"message_complete","parent_tool_use_id":"agent","message_id":"s2"}}),
+        ];
+        let mut body = Vec::new();
+        let mut sizes = Vec::new();
+        for event in events {
+            serde_json::to_writer(&mut body, &event).unwrap();
+            body.push(b'\n');
+            sizes.push(body.len() as u64);
+        }
+        fs::write(&source, &body).unwrap();
+
+        let file = File::open(&source).unwrap();
+        assert_eq!(
+            safe_projection_size(&file, sizes[1], temp.path()).unwrap(),
+            0,
+            "tool may still be running right after its message completes"
+        );
+        let file = File::open(&source).unwrap();
+        assert_eq!(
+            safe_projection_size(&file, sizes[3], temp.path()).unwrap(),
+            sizes[3],
+            "main orphan abandoned once the next main message streams"
+        );
+        let file = File::open(&source).unwrap();
+        assert_eq!(
+            safe_projection_size(&file, sizes[7], temp.path()).unwrap(),
+            sizes[3],
+            "sub-agent orphan is not cleared by main-scope progress"
+        );
+        let file = File::open(&source).unwrap();
+        assert_eq!(
+            safe_projection_size(&file, body.len() as u64, temp.path()).unwrap(),
+            body.len() as u64,
+            "sub-agent orphan abandoned once its own scope streams again"
         );
     }
 
