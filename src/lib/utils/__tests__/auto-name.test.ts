@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { deriveAutoName, shouldAutoName, type AutoNameState } from "../auto-name";
+import { deriveAutoName, hasBackendTitles, shouldAutoName, type AutoNameState } from "../auto-name";
 
 // ── deriveAutoName ──
 
@@ -53,6 +53,13 @@ describe("shouldAutoName", () => {
   it("does not fire when phase is not idle", () => {
     expect(shouldAutoName({ ...base, phase: "running" }).fire).toBe(false);
     expect(shouldAutoName({ ...base, phase: "ready" }).fire).toBe(false);
+  });
+
+  it("does not fire when the backend titles the run", () => {
+    expect(shouldAutoName({ ...base, backendTitles: true }).fire).toBe(false);
+    expect(hasBackendTitles({ agent: "claude" })).toBe(true);
+    expect(hasBackendTitles({ agent: "claude", remote_host_name: "box" })).toBe(false);
+    expect(hasBackendTitles({ agent: "codex" })).toBe(false);
   });
 
   it("does not fire when runId is undefined", () => {

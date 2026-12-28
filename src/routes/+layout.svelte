@@ -859,6 +859,19 @@
     }
     window.addEventListener("ocv:explorer-file-selected", onExplorerFileSelected);
 
+    // The backend titled a chat (possibly one that is not open)
+    let unlistenRenamed: (() => void) | undefined;
+    transport
+      .listen("ocv:run-renamed", (payload: unknown) => {
+        dbg("layout", "run-renamed", payload);
+        window.dispatchEvent(new Event("ocv:runs-changed"));
+      })
+      .then((fn) => {
+        if (destroyed) fn();
+        else unlistenRenamed = fn;
+      })
+      .catch((e) => dbgWarn("layout", "run-renamed listen failed", e));
+
     // Listen for run status changes (idle↔running) from backend
     let unlistenStatus: (() => void) | undefined;
     transport
@@ -877,6 +890,7 @@
     return () => {
       resizeCleanup?.(); // Clean up resize drag if component unmounts mid-drag
       unlistenStatus?.();
+      unlistenRenamed?.();
       clearInterval(interval);
       clearInterval(teamPollInterval);
       if (debounceTimer) clearTimeout(debounceTimer);

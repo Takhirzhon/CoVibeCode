@@ -6,10 +6,13 @@
   let {
     status,
     attention = false,
+    variant = "pill",
     class: className = "",
   }: {
     status: RunStatus;
     attention?: boolean;
+    /** "pill" = dot + label chip, "dot" = dot only, "text" = coloured label only. */
+    variant?: "pill" | "dot" | "text";
     class?: string;
   } = $props();
 
@@ -31,6 +34,16 @@
     stopped: "bg-gray-500/20 text-gray-600 dark:text-gray-400",
   };
 
+  const textColors: Record<DisplayStatus, string> = {
+    pending: "text-amber-600 dark:text-amber-400",
+    running: "text-blue-600 dark:text-blue-400",
+    done: "text-cyan-600 dark:text-cyan-400",
+    waiting: "text-amber-600 dark:text-amber-400",
+    completed: "text-emerald-600 dark:text-emerald-400",
+    failed: "text-red-600 dark:text-red-400",
+    stopped: "text-muted-foreground",
+  };
+
   const dots: Record<DisplayStatus, string> = {
     pending: "bg-amber-500",
     running: "bg-blue-500 animate-pulse",
@@ -42,11 +55,21 @@
   };
 </script>
 
-<span
-  class="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium {colors[
-    displayStatus
-  ]} {className}"
->
-  <span class="h-1.5 w-1.5 rounded-full {dots[displayStatus]}"></span>
-  {displayStatus}
-</span>
+{#if variant === "dot"}
+  <span
+    class="inline-block h-2 w-2 rounded-full {dots[displayStatus]} {className}"
+    title={displayStatus}
+    aria-hidden="true"
+  ></span>
+{:else if variant === "text"}
+  <span class="{textColors[displayStatus]} {className}">{displayStatus}</span>
+{:else}
+  <span
+    class="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium {colors[
+      displayStatus
+    ]} {className}"
+  >
+    <span class="h-1.5 w-1.5 rounded-full {dots[displayStatus]}"></span>
+    {displayStatus}
+  </span>
+{/if}

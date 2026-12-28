@@ -2372,6 +2372,53 @@ async fn spawn_cli_process(
     Ok((child, stdin, stdout, stderr))
 }
 
+// ── One-shot CLI helpers ──
+
+/// Apply resolved credentials to a local one-shot `claude` command (key and token are
+/// mutually exclusive).
+fn apply_auth_env(cmd: &mut tokio::process::Command, resolved: &ResolvedAuth) {
+    if is_bedrock_env(resolved.extra_env.as_ref()) {
+        cmd.env_remove("ANTHROPIC_API_KEY");
+        cmd.env_remove("ANTHROPIC_AUTH_TOKEN");
+        cmd.env_remove("ANTHROPIC_BASE_URL");
+    } else if let Some(key) = &resolved.api_key {
+        cmd.env("ANTHROPIC_API_KEY", key);
+        cmd.env_remove("ANTHROPIC_AUTH_TOKEN");
+    }
+    if !is_bedrock_env(resolved.extra_env.as_ref()) {
+        if let Some(token) = &resolved.auth_token {
+            cmd.env("ANTHROPIC_AUTH_TOKEN", token);
+            cmd.env_remove("ANTHROPIC_API_KEY");
+        }
+    }
+    if let Some(url) = &resolved.base_url {
+        cmd.env("ANTHROPIC_BASE_URL", url);
+    }
+    if let Some(m) = &resolved.models {
+        for (k, v) in resolve_model_tiers(m) {
+            cmd.env(k, v);
+        }
+    }
+    if let Some(extra) = &resolved.extra_env {
+        for (k, v) in extra {
+            cmd.env(k, v);
+        }
+    }
+}
+
+/// Give a local one-shot `claude` command the same credentials as the run's own session.
+pub(super) fn apply_run_auth_env(cmd: &mut tokio::process::Command, meta: &RunMeta) {
+    let settings = storage::settings::get_user_settings();
+    let platform_id = if settings.auth_mode == "cli" {
+        None
+    } else {
+        meta.platform_id.as_deref()
+    };
+    let resolved = resolve_auth_env_for_platform(&None, &settings, platform_id);
+    let resolved = augment_with_shell_auth(resolved, &settings.auth_mode, false, &meta.cwd);
+    apply_auth_env(cmd, &resolved);
+}
+
 // ── Side question (BTW) ──
 
 /// Spawn a one-shot forked CLI process to answer a side question without
@@ -2492,34 +2539,7 @@ pub async fn side_question(
             .env("DISABLE_AUTOUPDATER", "1")
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        // Auth env (mutually exclusive)
-        if is_bedrock_env(resolved.extra_env.as_ref()) {
-            local_cmd.env_remove("ANTHROPIC_API_KEY");
-            local_cmd.env_remove("ANTHROPIC_AUTH_TOKEN");
-            local_cmd.env_remove("ANTHROPIC_BASE_URL");
-        } else if let Some(key) = &resolved.api_key {
-            local_cmd.env("ANTHROPIC_API_KEY", key);
-            local_cmd.env_remove("ANTHROPIC_AUTH_TOKEN");
-        }
-        if !is_bedrock_env(resolved.extra_env.as_ref()) {
-            if let Some(token) = &resolved.auth_token {
-                local_cmd.env("ANTHROPIC_AUTH_TOKEN", token);
-                local_cmd.env_remove("ANTHROPIC_API_KEY");
-            }
-        }
-        if let Some(url) = &resolved.base_url {
-            local_cmd.env("ANTHROPIC_BASE_URL", url);
-        }
-        if let Some(m) = &resolved.models {
-            for (k, v) in resolve_model_tiers(m) {
-                local_cmd.env(k, v);
-            }
-        }
-        if let Some(extra) = &resolved.extra_env {
-            for (k, v) in extra {
-                local_cmd.env(k, v);
-            }
-        }
+        apply_auth_env(&mut local_cmd, &resolved);
         local_cmd
     };
 

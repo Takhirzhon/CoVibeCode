@@ -2624,6 +2624,15 @@ impl SessionActor {
                             || (emit_state == "idle" && emit_error.is_some());
                         self.ralph_on_turn_end(&turn, turn_failed);
 
+                        if !turn_failed
+                            && matches!(turn.origin, TurnOrigin::User(UserTurnKind::Normal { .. }))
+                        {
+                            crate::commands::session_title::spawn_auto_title(
+                                self.emitter.clone(),
+                                self.run_id.clone(),
+                            );
+                        }
+
                         self.try_dispatch().await;
                     }
 

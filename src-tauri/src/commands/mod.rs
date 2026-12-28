@@ -22,6 +22,7 @@ pub mod remote_fs;
 pub mod runs;
 pub mod screenshot;
 pub mod session;
+pub mod session_title;
 pub mod settings;
 pub mod stats;
 pub mod teams;

@@ -66,6 +66,13 @@ pub async fn dispatch_command(
             crate::commands::runs::rename_run(id, name)?;
             Ok(json!(true))
         }
+        "regenerate_run_title" => {
+            let id = extract_str(&params, "id")?;
+            let title =
+                crate::commands::session_title::regenerate_run_title_impl(&state.emitter, id)
+                    .await?;
+            Ok(json!(title))
+        }
         "soft_delete_runs" => {
             let ids: Vec<String> = params
                 .get("ids")

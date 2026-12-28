@@ -204,6 +204,7 @@ pub fn run() {
             commands::runs::stop_run,
             commands::runs::update_run_model,
             commands::runs::rename_run,
+            commands::session_title::regenerate_run_title,
             commands::runs::soft_delete_runs,
             commands::runs::set_runs_archived,
             commands::runs::search_prompts,

@@ -89,7 +89,7 @@
     getStoredRemoteCwd,
     setStoredRemoteCwd,
   } from "$lib/utils/remote-cwd";
-  import { shouldAutoName } from "$lib/utils/auto-name";
+  import { hasBackendTitles, shouldAutoName } from "$lib/utils/auto-name";
   import { resolvePermissionOptimistic } from "$lib/utils/resolve-permission";
   import { getToolColor } from "$lib/utils/tool-colors";
   import { ansiToHtml, hasAnsiCodes } from "$lib/utils/ansi";
@@ -2916,7 +2916,8 @@
     }
   }
 
-  // Auto-name: on first idle, generate title from prompt (one-shot per run)
+  // Auto-name: on first idle, use the prompt as title (one-shot per run). Local Claude chats
+  // are skipped — the backend gives them an AI title.
   $effect(() => {
     const result = shouldAutoName({
       phase: store.phase,
@@ -2924,6 +2925,7 @@
       runName: store.run?.name,
       prompt: store.run?.prompt,
       autoNameDone,
+      backendTitles: !!store.run && hasBackendTitles(store.run),
     });
     if (result.fire && result.autoName) {
       autoNameDone = true;

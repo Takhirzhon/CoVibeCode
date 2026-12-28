@@ -107,6 +107,12 @@ export async function stopRun(id: string): Promise<boolean> {
   return invoke<boolean>("stop_run", { id });
 }
 
+/** Ask the backend for a fresh AI title. Null = nothing to name yet. */
+export async function regenerateRunTitle(id: string): Promise<string | null> {
+  dbg("api", "regenerateRunTitle", id);
+  return invoke<string | null>("regenerate_run_title", { id });
+}
+
 export async function renameRun(id: string, name: string): Promise<void> {
   dbg("api", "renameRun", { id, name });
   return invoke<void>("rename_run", { id, name });
