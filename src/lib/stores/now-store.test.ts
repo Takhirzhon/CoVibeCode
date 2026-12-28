@@ -44,7 +44,13 @@ describe("NowStore", () => {
     turn(store, "f", "All done.");
     turn(store, "q", "Deploy it?");
     markAttention("a", "permission");
-    expect(states(store)).toEqual(["a:approval", "q:question", "f:finished", "w:working"]);
+    expect(states(store)).toEqual([
+      "a:approval",
+      "q:question",
+      "f:finished",
+      "w:working",
+      "seen:open",
+    ]);
     expect(store.waiting).toHaveLength(3);
   });
 
@@ -53,9 +59,9 @@ describe("NowStore", () => {
     store.setViewing("a");
     turn(store, "a", "Done.");
     turn(store, "b", "Done.");
-    expect(states(store)).toEqual(["b:finished"]);
+    expect(states(store)).toEqual(["b:finished", "a:open"]);
     store.setViewing("b");
-    expect(store.items).toEqual([]);
+    expect(store.waiting).toEqual([]);
   });
 
   it("reports a chat that finishes while the window is not focused", () => {
@@ -66,10 +72,19 @@ describe("NowStore", () => {
     expect(states(store)).toEqual(["a:finished"]);
   });
 
-  it("ignores the idle state of a chat that was only resumed", () => {
+  it("lists a chat that was only resumed as open, and drops it once stopped", () => {
     store.setConversations([chat("a")]);
     store.handleEvent(ev("run_state", "a", { state: "idle" }));
+    expect(states(store)).toEqual(["a:open"]);
+    store.setConversations([chat("a", "stopped")]);
     expect(store.items).toEqual([]);
+  });
+
+  it("follows the live run of a chat, not just the latest one", () => {
+    const both = chat("new", "stopped");
+    both.runs.push(chat("old", "running").latestRun);
+    store.setConversations([both]);
+    expect(states(store)).toEqual(["old:working"]);
   });
 
   it("remembers unseen chats after a restart, even stopped ones", () => {
@@ -116,7 +131,7 @@ describe("NowStore", () => {
     store.handleEvent(
       ev("task_notification", "a", { status: "completed", data: { tool_use_id: "bg" } }),
     );
-    expect(store.items).toEqual([]);
+    expect(states(store)).toEqual(["a:open"]);
   });
 
   it("cycles through waiting chats", () => {

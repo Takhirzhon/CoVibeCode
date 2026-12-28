@@ -446,6 +446,8 @@
   "now_failed": "失败",
   "now_finished": "已完成，未查看",
   "now_working": "工作中",
+  "now_open": "空闲",
+  "now_openSessions": "打开的会话",
   "now_dismiss": "标记为已读",
   "now_stop": "停止会话",
   "now_moreAgents": "还有 {count} 个",

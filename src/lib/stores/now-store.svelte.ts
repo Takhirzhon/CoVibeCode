@@ -16,8 +16,10 @@ const MAX_TEXT = 200;
 const MAX_INPUT = 8000;
 
 /** Ordered by how much the chat needs the user. */
-export type NowState = "approval" | "question" | "failed" | "finished" | "working";
-const ORDER: NowState[] = ["approval", "question", "failed", "finished", "working"];
+export type NowState = "approval" | "question" | "failed" | "finished" | "working" | "open";
+const ORDER: NowState[] = ["approval", "question", "failed", "finished", "working", "open"];
+/** States that need nothing from the user. */
+const CALM: NowState[] = ["working", "open"];
 
 export interface NowItem {
   conversation: ConversationGroup;
@@ -97,13 +99,13 @@ export class NowStore {
     return items.sort(
       (a, b) =>
         ORDER.indexOf(a.state) - ORDER.indexOf(b.state) ||
-        // Longest waiting first, so nothing is forgotten; newest work first.
-        (a.state === "working" ? b.since.localeCompare(a.since) : a.since.localeCompare(b.since)),
+        // Longest waiting first, so nothing is forgotten; otherwise the newest first.
+        (CALM.includes(a.state) ? b.since.localeCompare(a.since) : a.since.localeCompare(b.since)),
     );
   });
 
-  /** Chats that need the user (everything but "working"). */
-  waiting: NowItem[] = $derived(this.items.filter((i) => i.state !== "working"));
+  /** Chats that need the user. */
+  waiting: NowItem[] = $derived(this.items.filter((i) => !CALM.includes(i.state)));
 
   setConversations(conversations: ConversationGroup[]): void {
     this._conversations = conversations;
@@ -230,7 +232,13 @@ export class NowStore {
   }
 
   private _classify(conversation: ConversationGroup): NowItem | null {
-    const run = conversation.latestRun;
+    // A resumed chat may be running in an older run than the latest one.
+    const pick = (statuses: string[]) => conversation.runs.find((r) => statuses.includes(r.status));
+    const run =
+      conversation.runs.find((r) => hasAttention(r.id)) ??
+      pick(["running", "pending"]) ??
+      pick(["idle"]) ??
+      conversation.latestRun;
     const live = this._live[run.id];
     const agents = Object.values(live?.agents ?? {});
     const base = { conversation, runId: run.id, agents };
@@ -254,6 +262,11 @@ export class NowStore {
     // The turn is over, but agents it started in the background are not.
     if (run.status === "idle" && agents.length > 0) {
       return { ...base, state: "working", detail: live?.said ?? "", since: lastActivity };
+    }
+    // Alive, and the user is up to date with it.
+    if (run.status === "idle") {
+      const detail = live?.said ?? tailLine(run.last_message_preview ?? "");
+      return { ...base, state: "open", detail, since: lastActivity };
     }
     return null;
   }

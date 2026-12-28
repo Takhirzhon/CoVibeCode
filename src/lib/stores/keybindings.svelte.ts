@@ -346,7 +346,9 @@ export const CODEX_CLI_DEFAULTS: KeyBinding[] = [
  * Returns "" for modifier-only presses.
  */
 export function normalizeKeyEvent(e: KeyboardEvent): string {
-  const key = e.key;
+  // On non-Latin layouts (Russian, Greek, ...) Ctrl+J arrives as "о": use the physical key.
+  const letter = /^Key([A-Z])$/.exec(e.code ?? "")?.[1];
+  const key = letter && e.key.length === 1 && e.key.charCodeAt(0) > 127 ? letter : e.key;
 
   // Ignore modifier-only presses
   if (["Control", "Meta", "Alt", "Shift"].includes(key)) return "";
@@ -461,6 +463,9 @@ export class KeybindingStore {
     });
   });
 
+  /** Set by the layout before a key press is handled: is a dialog covering the page? */
+  dialogOpen = false;
+
   /**
    * Central dispatch: called by layout's single `<svelte:window onkeydown>`.
    * Matches event against resolved bindings and fires registered callbacks.
@@ -475,6 +480,8 @@ export class KeybindingStore {
       if (b.key === "" || b.key === "disabled") continue;
       // In input fields, only fire global context commands
       if (inInput && b.context !== "global") continue;
+      // Escape that closes a dialog or menu must not also stop the running session.
+      if (b.command === "chat:interrupt" && (this.dialogOpen || e.defaultPrevented)) continue;
       if (this._matchesEvent(e, b.key)) {
         const cb = this._callbacks.get(b.command);
         if (cb) {

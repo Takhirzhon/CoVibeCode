@@ -18,6 +18,7 @@
   import ProjectFolderItem from "$lib/components/ProjectFolderItem.svelte";
   import ConversationItem from "$lib/components/ConversationItem.svelte";
   import NowPanel from "$lib/components/NowPanel.svelte";
+  import { imageViewer } from "$lib/stores/image-viewer.svelte";
   import { nowStore } from "$lib/stores/now-store.svelte";
   import { trackAttention } from "$lib/stores/event-middleware";
   import CommandPalette from "$lib/components/CommandPalette.svelte";
@@ -1190,7 +1191,8 @@
 
   function openNextWaiting() {
     const next = nowStore.nextWaiting(selectedRunId);
-    if (next) goto(`/chat?run=${next.runId}`);
+    // Nobody is waiting: show the overview
+    goto(next ? `/chat?run=${next.runId}` : "/chat");
   }
 
   function newChat() {
@@ -1365,6 +1367,18 @@
   function handleKeydown(e: KeyboardEvent) {
     keybindingStore.dispatch(e);
   }
+
+  /** Runs before any other handler, while a dialog that is about to close is still there. */
+  function handleKeydownCapture(e: KeyboardEvent) {
+    // The image viewer closes wherever the focus is, and nothing else sees the key.
+    if (e.key === "Escape" && imageViewer.open) {
+      e.preventDefault();
+      e.stopPropagation();
+      imageViewer.close();
+      return;
+    }
+    keybindingStore.dialogOpen = !!document.querySelector('[aria-modal="true"]');
+  }
 </script>
 
 {#snippet treeNodes(nodes: TreeNode[])}
@@ -1427,6 +1441,7 @@
   onfocus={() => (windowFocused = true)}
   onblur={() => (windowFocused = false)}
   onkeydown={handleKeydown}
+  onkeydowncapture={handleKeydownCapture}
 />
 
 <div class="flex h-screen overflow-hidden">

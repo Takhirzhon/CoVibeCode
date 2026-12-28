@@ -52,10 +52,18 @@
       card: "border-border",
       label: "now_working",
     },
+    open: {
+      dot: "bg-muted-foreground/50",
+      text: "text-muted-foreground",
+      card: "border-border",
+      label: "now_open",
+    },
   };
 
   const waiting = $derived(nowStore.waiting);
   const working = $derived(nowStore.items.filter((i) => i.state === "working"));
+  const open = $derived(nowStore.items.filter((i) => i.state === "open"));
+  const dismissable = (item: NowItem) => ["question", "failed", "finished"].includes(item.state);
   const title = (item: NowItem) => maskSecrets(item.conversation.title);
   const project = (item: NowItem) => cwdDisplayLabel(item.conversation.latestRun.cwd);
 </script>
@@ -115,7 +123,7 @@
       >
     </button>
     <div class="absolute right-2 top-2.5">
-      {#if item.state === "working" && onStop}
+      {#if (item.state === "working" || item.state === "open") && onStop}
         <button
           class="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
           title={t("now_stop")}
@@ -130,7 +138,7 @@
             stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="1" /></svg
           >
         </button>
-      {:else if item.state !== "approval" && item.state !== "working"}
+      {:else if dismissable(item)}
         {@render dismissButton(item)}
       {/if}
     </div>
@@ -155,6 +163,7 @@
     <div class="flex w-full max-w-5xl flex-col gap-5">
       {@render group(t("now_waitingForYou"), waiting)}
       {@render group(t("now_workingNow"), working)}
+      {@render group(t("now_openSessions"), open)}
     </div>
   {:else}
     <div class="shrink-0 border-b border-sidebar-border px-2 pb-1.5 pt-1">
@@ -213,7 +222,7 @@
                 >{project(item)}</span
               >
             </button>
-            {#if item.state !== "approval" && item.state !== "working"}
+            {#if dismissable(item)}
               {@render dismissButton(item)}
             {/if}
           </div>

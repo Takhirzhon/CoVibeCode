@@ -144,7 +144,7 @@
     } else if (e.key === "ArrowRight" && imageViewer.images.length > 1) {
       e.preventDefault();
       imageViewer.next();
-    } else if ((e.key === "c" || e.key === "C") && (e.metaKey || e.ctrlKey)) {
+    } else if ((e.key === "c" || e.key === "C" || e.code === "KeyC") && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       copyImage();
     }

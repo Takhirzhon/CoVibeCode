@@ -446,6 +446,8 @@
   "now_failed": "Failed",
   "now_finished": "Finished, not seen yet",
   "now_working": "Working",
+  "now_open": "Idle",
+  "now_openSessions": "Open sessions",
   "now_dismiss": "Mark as seen",
   "now_stop": "Stop session",
   "now_moreAgents": "and {count} more",

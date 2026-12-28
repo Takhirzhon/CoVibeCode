@@ -96,6 +96,14 @@ afterEach(() => {
 });
 
 describe("normalizeKeyEvent", () => {
+  it("uses the physical key on non-Latin layouts", () => {
+    const russianJ = { ...mockCmdKeyEvent("о"), code: "KeyJ" } as KeyboardEvent;
+    expect(normalizeKeyEvent(russianJ)).toBe("Cmd+J");
+    // Latin layouts keep the typed letter (AZERTY: physical Q types "a")
+    const azerty = { ...mockCmdKeyEvent("a"), code: "KeyQ" } as KeyboardEvent;
+    expect(normalizeKeyEvent(azerty)).toBe("Cmd+A");
+  });
+
   // IS_MAC depends on runtime: macOS → metaKey=Cmd; others → ctrlKey=Cmd
 
   it("normalizes platform Cmd key to Cmd", () => {
@@ -282,6 +290,18 @@ describe("KeybindingStore", () => {
   });
 
   describe("dispatch behavior", () => {
+    it("Escape that closes something on top does not interrupt the session", () => {
+      const cb = vi.fn();
+      store.registerCallback("chat:interrupt", cb);
+      store.dialogOpen = true;
+      store.dispatch(mockKeyEvent("Escape"));
+      store.dialogOpen = false;
+      store.dispatch({ ...mockKeyEvent("Escape"), defaultPrevented: true } as KeyboardEvent);
+      expect(cb).not.toHaveBeenCalled();
+      store.dispatch(mockKeyEvent("Escape"));
+      expect(cb).toHaveBeenCalledTimes(1);
+    });
+
     it("skips dispatch when recording", () => {
       const cb = vi.fn();
       store.registerCallback("app:toggleSidebar", cb);
