@@ -5,6 +5,7 @@ pub mod codex_appserver;
 pub mod codex_control;
 pub mod codex_parser;
 pub mod control;
+pub mod neighbors;
 pub mod notify;
 pub mod pipe_parser;
 pub mod session_actor;

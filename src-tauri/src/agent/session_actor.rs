@@ -9,6 +9,7 @@
 use crate::agent::adapter::ActorSessionMap;
 use crate::agent::claude_protocol::{validate_bus_event, ProtocolState};
 use crate::agent::codex_appserver::CodexAppServer;
+use crate::agent::neighbors::{self, Presence};
 use crate::agent::notify::notify_if_background;
 use crate::agent::session_protocol::{
     CodexSkillRef, CodexTurnOverrides, LifecycleSignal, PendingKind, SessionProtocol,
@@ -410,6 +411,11 @@ struct SessionActor {
     /// rest of this session instead of prompting again. Session-scoped only —
     /// not persisted across runs.
     remembered_tools: HashSet<String>,
+
+    /// This session's place among the chats sharing its folder. None for remote sessions.
+    presence: Option<Presence>,
+    /// Tool calls the neighbour guard put to the user — never auto-allowed by `remembered_tools`.
+    guarded_tool_uses: HashSet<String>,
 }
 
 // ── Spawn entry point ──
@@ -456,6 +462,10 @@ pub fn spawn_actor(
         user_hard_timeout
     );
 
+    let presence = runs::get_run(&run_id)
+        .filter(|m| m.remote_host_name.is_none() && m.remote_host_snapshot.is_none())
+        .map(|m| Presence::register(&run_id, &m.cwd));
+
     let mut protocol = ProtocolState::new(is_resume);
     protocol.set_pricing_provider_id(pricing_provider_id);
     let actor = SessionActor {
@@ -496,6 +506,8 @@ pub fn spawn_actor(
         ralph_needs_dispatch: false,
         pending_interactive_requests: HashMap::new(),
         remembered_tools: HashSet::new(),
+        presence,
+        guarded_tool_uses: HashSet::new(),
     };
 
     let join_handle = tokio::spawn(async move {
@@ -540,6 +552,19 @@ impl SessionActor {
                 if let Err(e) = self.write_json_line(msg, "codex handshake").await {
                     log::error!("[actor] codex handshake write failed: {}", e);
                 }
+            }
+        }
+
+        // Claude: ask the CLI to consult us before edits and shell commands, so sessions sharing
+        // a folder can be kept out of each other's way. A CLI without hook support ignores it.
+        if self.codex.is_none() && self.presence.is_some() {
+            let init = serde_json::json!({
+                "type": "control_request",
+                "request_id": "ocv_init_hooks",
+                "request": { "subtype": "initialize", "hooks": neighbors::hooks_config() },
+            });
+            if let Err(e) = self.write_json_line(&init, "initialize").await {
+                log::warn!("[actor] initialize write failed: {}", e);
             }
         }
 
@@ -2727,6 +2752,9 @@ impl SessionActor {
         }
 
         // control_request
+        if self.answer_neighbor_hook(parsed).await {
+            return;
+        }
         let subtype = parsed
             .get("request")
             .and_then(|r| r.get("subtype"))
@@ -2924,7 +2952,8 @@ impl SessionActor {
 
             // Auto-allow if the user previously chose to remember this tool this session.
             // Respond directly to the CLI and skip the prompt entirely.
-            if self.remembered_tools.contains(&tool_name) {
+            let guarded = self.guarded_tool_uses.remove(&tool_use_id);
+            if !guarded && self.remembered_tools.contains(&tool_name) {
                 log::debug!(
                     "[actor] auto-allowing remembered tool '{}': run_id={}, req_id={}",
                     tool_name,
@@ -3014,6 +3043,32 @@ impl SessionActor {
         }
     }
 
+    /// Answer hook callbacks registered by `neighbors`. Returns false for any other request.
+    async fn answer_neighbor_hook(&mut self, parsed: &Value) -> bool {
+        let Some(request) = parsed
+            .get("request")
+            .filter(|r| neighbors::owns_callback(r))
+        else {
+            return false;
+        };
+        let request_id = parsed
+            .get("request_id")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let (response, guarded) = match self.presence.as_mut() {
+            Some(presence) => presence.on_hook(request).await,
+            None => (serde_json::json!({}), None),
+        };
+        if response.as_object().is_some_and(|o| !o.is_empty()) {
+            log::info!("[neighbors] run_id={}: {}", self.run_id, response);
+        }
+        self.guarded_tool_uses.extend(guarded);
+        if let Err(e) = self.write_control_response(request_id, response).await {
+            log::warn!("[neighbors] hook response failed: {}", e);
+        }
+        true
+    }
+
     /// Handle control events during internal turns or quarantine. (HC #26, #33)
     /// Silently resolve waiters, auto-respond to requests, suppress all emission.
     async fn handle_control_event_internal(&mut self, parsed: &Value, event_type: &str) {
@@ -3053,6 +3108,9 @@ impl SessionActor {
         }
 
         // control_request during internal/quarantine: auto-respond (HC #33)
+        if self.answer_neighbor_hook(parsed).await {
+            return;
+        }
         let request_id = parsed
             .get("request_id")
             .and_then(|v| v.as_str())
@@ -3213,6 +3271,9 @@ impl SessionActor {
             return;
         }
         self.state = new_state.to_string();
+        if let Some(presence) = &self.presence {
+            presence.set_busy(new_state == "running");
+        }
 
         log::debug!(
             "[actor] emit_state: run={} -> {} (meta={})",
