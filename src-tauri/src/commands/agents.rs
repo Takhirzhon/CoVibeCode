@@ -33,15 +33,19 @@ struct AgentFrontmatter {
     description: Option<String>,
     #[serde(default)]
     model: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_or_list")]
     tools: Option<Vec<String>>,
-    #[serde(default, rename = "disallowedTools")]
+    #[serde(
+        default,
+        rename = "disallowedTools",
+        deserialize_with = "string_or_list"
+    )]
     disallowed_tools: Option<Vec<String>>,
     #[serde(default, rename = "permissionMode")]
     permission_mode: Option<String>,
     #[serde(default, rename = "maxTurns")]
     max_turns: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_or_list")]
     skills: Option<Vec<String>>,
     #[serde(default)]
     memory: Option<String>,
@@ -176,6 +180,40 @@ fn safe_resolve_agent_path(
 }
 
 // ── Frontmatter parsing ──
+
+/// Accept both list forms Claude Code allows: a YAML list and `Read, Write, Bash(git log, *)`.
+/// Commas inside parentheses belong to the tool's argument.
+fn string_or_list<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum StringOrList {
+        Text(String),
+        List(Vec<String>),
+    }
+    Ok(
+        Option::<StringOrList>::deserialize(deserializer)?.map(|value| match value {
+            StringOrList::List(list) => list,
+            StringOrList::Text(text) => {
+                let mut depth = 0i32;
+                text.split(|c: char| {
+                    match c {
+                        '(' => depth += 1,
+                        ')' => depth -= 1,
+                        _ => {}
+                    }
+                    c == ',' && depth <= 0
+                })
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(str::to_string)
+                .collect()
+            }
+        }),
+    )
+}
 
 /// Extract YAML frontmatter and body from a .md file content.
 fn parse_frontmatter(content: &str) -> (Option<AgentFrontmatter>, String) {
@@ -1665,5 +1703,20 @@ You are a code reviewer."#;
         assert_eq!(planner.source, "codex_role_file");
         assert_eq!(planner.description, "Plans the work");
         assert!(planner.raw_content.is_some());
+    }
+
+    #[test]
+    fn frontmatter_accepts_comma_separated_lists() {
+        let (fm, body) = parse_frontmatter(
+            "---\nname: x\ntools: Read, Bash(git log, *), Glob\nskills: [a, b]\n---\nHi",
+        );
+        let fm = fm.expect("frontmatter");
+        assert_eq!(
+            fm.tools.unwrap(),
+            ["Read", "Bash(git log, *)", "Glob"].map(String::from)
+        );
+        assert_eq!(fm.skills.unwrap(), ["a", "b"].map(String::from));
+        assert!(fm.disallowed_tools.is_none());
+        assert_eq!(body, "Hi");
     }
 }

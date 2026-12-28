@@ -69,8 +69,7 @@ impl ShutdownGate {
 }
 
 /// Log sink that mirrors every formatted log line to BOTH stderr and a file.
-/// Lets us persist a full session (CLI stream-json, permission flow, etc.) to
-/// `~/.opencovibe/logs.txt` so users can attach it to bug reports.
+/// The file, `~/.opencovibe/logs.txt`, is what users attach to bug reports.
 struct LogTee {
     file: std::fs::File,
 }
@@ -89,16 +88,23 @@ impl std::io::Write for LogTee {
 }
 
 pub fn run() {
-    // Initialize logging — our crate at debug level by default.
-    // Override with RUST_LOG env var, e.g. RUST_LOG=warn cargo tauri dev.
-    // Logs are also appended to ~/.opencovibe/logs.txt (each launch starts a new
-    // session, marked by the "OpenCovibe Desktop starting" line below) so a full
-    // session can be captured for bug reports.
+    // Initialize logging. Only warnings and errors by default, so normal use writes next to
+    // nothing; dev builds log at debug level. To capture a full session for a bug report,
+    // start the app with RUST_LOG=opencovibe_desktop_lib=debug.
+    // Logs are also appended to ~/.opencovibe/logs.txt, which starts over once it is too big.
+    const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
+    let default_filter = if cfg!(debug_assertions) {
+        "opencovibe_desktop_lib=debug,warn"
+    } else {
+        "warn"
+    };
     let log_path = crate::storage::data_dir().join("logs.txt");
     let _ = crate::storage::ensure_dir(&crate::storage::data_dir());
-    let mut builder = env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("opencovibe_desktop_lib=debug,warn"),
-    );
+    if std::fs::metadata(&log_path).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {
+        let _ = std::fs::remove_file(&log_path);
+    }
+    let mut builder =
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(default_filter));
     builder.format_timestamp_millis();
     match std::fs::OpenOptions::new()
         .create(true)

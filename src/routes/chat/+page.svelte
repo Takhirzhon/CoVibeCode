@@ -74,6 +74,8 @@
   import type { PromptInputSnapshot } from "$lib/types";
   import MarkdownContent from "$lib/components/MarkdownContent.svelte";
   import HookReviewCard from "$lib/components/HookReviewCard.svelte";
+  import NowPanel from "$lib/components/NowPanel.svelte";
+  import { nowStore } from "$lib/stores/now-store.svelte";
   import HookExecutionCard from "$lib/components/HookExecutionCard.svelte";
   import ContextUsageGrid from "$lib/components/ContextUsageGrid.svelte";
   import CostSummaryView from "$lib/components/CostSummaryView.svelte";
@@ -2904,6 +2906,15 @@
     ];
   }
 
+  async function stopFromOverview(runId: string) {
+    try {
+      await api.stopSession(runId);
+    } catch (e) {
+      dbgWarn("chat", "stop from overview failed", e);
+    }
+    window.dispatchEvent(new Event("ocv:runs-changed"));
+  }
+
   async function handleRename(name: string) {
     if (!store.run) return;
     try {
@@ -4804,11 +4815,24 @@
         >
           {#if welcomeVisible}
             <!-- Welcome state -->
-            <div class="flex h-full items-center justify-center">
+            <!-- With chats in progress the empty space is an overview of them; otherwise a greeting -->
+            {@const hasNow = nowStore.items.length > 0}
+            <div
+              class="flex min-h-full flex-col items-center gap-8 {hasNow
+                ? 'justify-between px-6 py-6'
+                : 'justify-center'}"
+            >
+              <NowPanel
+                variant="board"
+                onOpen={(runId) => goto(`/chat?run=${runId}`)}
+                onStop={(item) => stopFromOverview(item.runId)}
+              />
               <div class="flex flex-col items-center max-w-sm">
                 <div class="text-center animate-slide-up">
-                  <img src="/logo.png?v=2" alt="OC" class="mx-auto mb-4 h-12 w-12 rounded-2xl" />
-                  <h2 class="text-lg font-semibold text-primary mb-1">{t("layout_appName")}</h2>
+                  {#if !hasNow}
+                    <img src="/logo.png?v=2" alt="OC" class="mx-auto mb-4 h-12 w-12 rounded-2xl" />
+                    <h2 class="text-lg font-semibold text-primary mb-1">{t("layout_appName")}</h2>
+                  {/if}
                   {#if codexWarning}
                     <p class="text-amber-500 text-sm mb-3 px-2">{codexWarning}</p>
                   {/if}
@@ -4831,7 +4855,7 @@
                   {:else}
                     <div class="mb-3"></div>
                   {/if}
-                  {#if lastContinuableRun}
+                  {#if lastContinuableRun && !hasNow}
                     <button
                       class="w-full flex items-center justify-center gap-2 rounded-lg border border-border bg-muted/50 px-4 py-3 text-sm text-foreground hover:bg-accent hover:border-ring/30 transition-all duration-150"
                       onclick={() => goto(`/chat?run=${lastContinuableRun!.id}&resume=continue`)}

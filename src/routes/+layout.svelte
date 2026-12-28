@@ -17,6 +17,9 @@
   import { TERMINAL_PHASES } from "$lib/stores";
   import ProjectFolderItem from "$lib/components/ProjectFolderItem.svelte";
   import ConversationItem from "$lib/components/ConversationItem.svelte";
+  import NowPanel from "$lib/components/NowPanel.svelte";
+  import { nowStore } from "$lib/stores/now-store.svelte";
+  import { trackAttention } from "$lib/stores/event-middleware";
   import CommandPalette from "$lib/components/CommandPalette.svelte";
   import SetupWizard from "$lib/components/SetupWizard.svelte";
   import AboutModal from "$lib/components/AboutModal.svelte";
@@ -27,6 +30,7 @@
   import UpdateBanner from "$lib/components/UpdateBanner.svelte";
   import FolderPicker from "$lib/components/FolderPicker.svelte";
   import type {
+    BusEvent,
     TaskRun,
     UserSettings,
     DirEntry,
@@ -758,6 +762,7 @@
       commandPaletteOpen = !commandPaletteOpen;
     });
     keybindingStore.registerCallback("app:newChat", newChat);
+    keybindingStore.registerCallback("app:nextWaiting", openNextWaiting);
 
     // Immediate refresh when chat page signals a status change
     function onRunsChanged() {
@@ -859,6 +864,19 @@
     }
     window.addEventListener("ocv:explorer-file-selected", onExplorerFileSelected);
 
+    // Follow every chat, whatever page is open
+    let unlistenBus: (() => void) | undefined;
+    transport
+      .listen<BusEvent>("bus-event", (ev) => {
+        trackAttention(ev);
+        nowStore.handleEvent(ev);
+      })
+      .then((fn) => {
+        if (destroyed) fn();
+        else unlistenBus = fn;
+      })
+      .catch((e) => dbgWarn("layout", "bus-event listen failed", e));
+
     // The backend titled a chat (possibly one that is not open)
     let unlistenRenamed: (() => void) | undefined;
     transport
@@ -877,6 +895,9 @@
     transport
       .listen("ocv:status-changed", (payload: unknown) => {
         dbg("layout", "status-changed", payload);
+        // Browser clients get bus events only for the open chat, but this one for all of them.
+        const { run_id, status } = payload as { run_id: string; status: string };
+        nowStore.handleEvent({ type: "run_state", run_id, state: status });
         loadRuns();
       })
       .then((fn) => {
@@ -891,6 +912,7 @@
       resizeCleanup?.(); // Clean up resize drag if component unmounts mid-drag
       unlistenStatus?.();
       unlistenRenamed?.();
+      unlistenBus?.();
       clearInterval(interval);
       clearInterval(teamPollInterval);
       if (debounceTimer) clearTimeout(debounceTimer);
@@ -902,6 +924,7 @@
       keybindingStore.unregisterCallback("app:toggleSidebar");
       keybindingStore.unregisterCallback("app:commandPalette");
       keybindingStore.unregisterCallback("app:newChat");
+      keybindingStore.unregisterCallback("app:nextWaiting");
       window.removeEventListener("ocv:runs-changed", onRunsChanged);
       window.removeEventListener("ocv:favorites-changed", onFavoritesChanged);
       window.removeEventListener("ocv:show-wizard", onShowWizard);
@@ -1154,6 +1177,22 @@
     return t("layout_appName");
   });
 
+  // ── "Now" overview ──
+
+  $effect(() => nowStore.setConversations(projectFolders.flatMap((f) => f.conversations)));
+
+  // A chat counts as seen only while it is on screen in a focused window.
+  let windowFocused = $state(typeof document === "undefined" || document.hasFocus());
+  $effect(() => {
+    const viewing = windowFocused && currentPath.startsWith("/chat") ? selectedRunId : "";
+    untrack(() => nowStore.setViewing(viewing));
+  });
+
+  function openNextWaiting() {
+    const next = nowStore.nextWaiting(selectedRunId);
+    if (next) goto(`/chat?run=${next.runId}`);
+  }
+
   function newChat() {
     goto("/chat");
   }
@@ -1384,7 +1423,11 @@
   {/each}
 {/snippet}
 
-<svelte:window onkeydown={handleKeydown} />
+<svelte:window
+  onfocus={() => (windowFocused = true)}
+  onblur={() => (windowFocused = false)}
+  onkeydown={handleKeydown}
+/>
 
 <div class="flex h-screen overflow-hidden">
   <!-- Sidebar: Icon Rail + Content Panel -->
@@ -1414,6 +1457,12 @@
               <!-- Active indicator bar -->
               {#if isActive}
                 <span class="absolute left-0 top-1.5 h-5 w-[3px] rounded-r-full bg-primary"></span>
+              {/if}
+              {#if item.path === "/chat" && nowStore.waiting.length > 0}
+                <span
+                  class="absolute -right-0.5 -top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold text-black"
+                  >{nowStore.waiting.length}</span
+                >
               {/if}
               {#if item.icon === "message"}
                 <svg
@@ -2305,6 +2354,12 @@
                 {/if}
               </div>
             {:else}
+              <NowPanel
+                variant="list"
+                {selectedRunId}
+                onOpen={(runId) => goto(`/chat?run=${runId}`)}
+                onOverview={newChat}
+              />
               <!-- Project folder tree -->
               <div class="flex-1 overflow-y-auto px-2 py-1">
                 {#each projectFolders as folder (folder.folderKey)}

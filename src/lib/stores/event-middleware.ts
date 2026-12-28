@@ -25,6 +25,55 @@ export interface RunEventHandler {
 
 // ── Middleware ──
 
+/** Mark or clear "needs the user" for the event's run. Idempotent: the layout also calls it, so
+ *  prompts are noticed while the chat page (and its middleware) is not mounted. */
+export function trackAttention(ev: BusEvent): void {
+  switch (ev.type) {
+    case "permission_prompt":
+    case "elicitation_prompt":
+      markAttention(ev.run_id, "permission");
+      break;
+    case "tool_end":
+      if (ev.tool_name === "AskUserQuestion" && ev.status === "error") {
+        markAttention(ev.run_id, "ask");
+      }
+      break;
+    case "permission_denied":
+      clearAttention(ev.run_id, "permission");
+      // AskUserQuestion denied: tool_end(error) arrives first and marks ask,
+      // but the question was denied, not pending — clear ask too.
+      if (ev.tool_name === "AskUserQuestion") {
+        clearAttention(ev.run_id, "ask");
+      }
+      break;
+    case "control_cancelled":
+    case "interaction_response_started":
+    case "interaction_response_failed":
+    case "interaction_resolved":
+      clearAttention(ev.run_id, "permission");
+      break;
+    case "user_message":
+      clearAttention(ev.run_id, "ask");
+      break;
+    case "run_state":
+      switch (ev.state) {
+        case "spawning":
+        case "idle":
+          clearAttention(ev.run_id, "permission");
+          break;
+        case "running":
+          clearAttention(ev.run_id, "ask");
+          break;
+        case "stopped":
+        case "completed":
+        case "failed":
+          clearAttention(ev.run_id);
+          break;
+      }
+      break;
+  }
+}
+
 export class EventMiddleware {
   private static readonly _FULL_RELOAD_MAX_ATTEMPTS = 3;
   private static readonly _FULL_RELOAD_RETRY_MS = [100, 250];
@@ -264,7 +313,7 @@ export class EventMiddleware {
   // ── Internal ──
 
   private _handleBusEvent(ev: BusEvent): void {
-    this._trackAttention(ev);
+    trackAttention(ev);
 
     const store = this._subscriptions.get(ev.run_id);
     if (!store) return;
@@ -299,53 +348,6 @@ export class EventMiddleware {
     }
 
     this._scheduleFlush();
-  }
-
-  private _trackAttention(ev: BusEvent): void {
-    switch (ev.type) {
-      case "permission_prompt":
-      case "elicitation_prompt":
-        markAttention(ev.run_id, "permission");
-        break;
-      case "tool_end":
-        if (ev.tool_name === "AskUserQuestion" && ev.status === "error") {
-          markAttention(ev.run_id, "ask");
-        }
-        break;
-      case "permission_denied":
-        clearAttention(ev.run_id, "permission");
-        // AskUserQuestion denied: tool_end(error) arrives first and marks ask,
-        // but the question was denied, not pending — clear ask too.
-        if (ev.tool_name === "AskUserQuestion") {
-          clearAttention(ev.run_id, "ask");
-        }
-        break;
-      case "control_cancelled":
-      case "interaction_response_started":
-      case "interaction_response_failed":
-      case "interaction_resolved":
-        clearAttention(ev.run_id, "permission");
-        break;
-      case "user_message":
-        clearAttention(ev.run_id, "ask");
-        break;
-      case "run_state":
-        switch (ev.state) {
-          case "spawning":
-          case "idle":
-            clearAttention(ev.run_id, "permission");
-            break;
-          case "running":
-            clearAttention(ev.run_id, "ask");
-            break;
-          case "stopped":
-          case "completed":
-          case "failed":
-            clearAttention(ev.run_id);
-            break;
-        }
-        break;
-    }
   }
 
   private _requestFullReload(runId: string, store: SessionStore): void {

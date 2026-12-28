@@ -56,6 +56,14 @@ export const APP_DEFAULTS: KeyBinding[] = [
     editable: true,
     source: "app",
   },
+  {
+    command: "app:nextWaiting",
+    label: "Next Chat Waiting for You",
+    key: "Cmd+J",
+    context: "global",
+    editable: true,
+    source: "app",
+  },
   // Screenshot only on macOS (backend uses screencapture)
   ...(IS_MAC
     ? [

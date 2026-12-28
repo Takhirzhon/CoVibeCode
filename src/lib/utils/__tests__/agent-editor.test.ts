@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   serializeAgentFile,
+  splitInlineList,
   parseAgentFile,
   validateAgentForm,
   validateSourceContent,
@@ -261,5 +262,16 @@ describe("extractFrontmatterName", () => {
   it("no frontmatter — returns null", () => {
     const content = "Just text.";
     expect(extractFrontmatterName(content)).toBeNull();
+  });
+});
+
+describe("splitInlineList", () => {
+  it("handles both inline list forms", () => {
+    expect(splitInlineList("Read, Bash(git log, *), Glob")).toEqual([
+      "Read",
+      "Bash(git log, *)",
+      "Glob",
+    ]);
+    expect(splitInlineList('[Read, "Write"]')).toEqual(["Read", "Write"]);
   });
 });

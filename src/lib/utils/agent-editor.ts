@@ -240,7 +240,7 @@ function parseSimpleYaml(yaml: string): SimpleFm {
             currentArray = [];
             currentKey = "tools";
           } else {
-            result.tools = [value];
+            result.tools = splitInlineList(value);
           }
           break;
         case "disallowedTools":
@@ -248,7 +248,7 @@ function parseSimpleYaml(yaml: string): SimpleFm {
             currentArray = [];
             currentKey = "disallowedTools";
           } else {
-            result.disallowedTools = [value];
+            result.disallowedTools = splitInlineList(value);
           }
           break;
       }
@@ -266,6 +266,15 @@ function parseSimpleYaml(yaml: string): SimpleFm {
 function setArrayField(fm: SimpleFm, key: string, arr: string[]): void {
   if (key === "tools") fm.tools = arr;
   if (key === "disallowedTools") fm.disallowedTools = arr;
+}
+
+/** `Read, Bash(git log, *)` or `[Read, Write]` → items. Commas inside parentheses don't split. */
+export function splitInlineList(value: string): string[] {
+  const inner = value.replace(/^\[(.*)\]$/, "$1");
+  return inner
+    .split(/,(?![^(]*\))/)
+    .map((item) => stripYamlQuotes(item.trim()))
+    .filter(Boolean);
 }
 
 function stripYamlQuotes(s: string): string {
